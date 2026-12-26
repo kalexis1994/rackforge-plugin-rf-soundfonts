@@ -44,7 +44,9 @@ jobs:
 
       - name: Use the pinned local SDK checkout
         shell: pwsh
-        run: Copy-Item .cargo/config.toml.example .cargo/config.toml
+        run: |
+          New-Item -ItemType Directory -Force -Path ../.cargo | Out-Null
+          Copy-Item .cargo/config.toml.example ../.cargo/config.toml
 
       - name: Install native test dependencies
         shell: bash
