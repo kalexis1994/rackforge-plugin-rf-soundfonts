@@ -3,6 +3,75 @@
 All user-visible changes to the RF-Soundfonts plugin. Versions follow the
 plugin manifest; a `vX.Y.Z` tag publishes the matching GitHub release.
 
+## 0.7.1 — 2026-11-16
+
+### Added
+
+- Right-click the master volume and the mix, reverb and delay controls of
+  compatible programs to link them to MIDI in RackForge.
+
+
+## 0.7.0 — 2026-11-10
+
+### Changed
+
+- RF-Soundfonts now requires RackForge plugin API 1.9. CONFIG and PLAY call
+  `plugin.preview_resource` and `plugin.activate_resource` and send
+  `edit_mode`, which RackForge added while its plugin API was still 1.8; on an
+  older host the plugin installed and then failed when a surface used them. A
+  host older than API 1.9 now refuses it at install with a clear message.
+- The SDK moves from RackForge `48bf53f` (19 August 2026) to `9bbd6b01`
+  (16 September 2026), the last revision whose SDK builds a wasm-v1 1.2
+  component. Component ABI 1.3 has no plugin API version of its own yet, so a
+  manifest could not name the hosts that accept it. The reverb and every other
+  DSP the plugin uses are unchanged between the two revisions.
+
+### Verified
+
+- The released component compiles, instantiates, loads an RF bank, plays and
+  round-trips its state on the runtimes of three RackForge hosts: `796249a7`
+  (the first with plugin API 1.9), `9bbd6b01` (the pin) and `972dfa50`
+  (RackForge 0.1.36, current).
+
+## 0.6.4 — 2026-11-10
+
+### Fixed
+
+- Selecting an instrument in an RF, Kontakt or SFZ bank no longer decodes
+  samples inside RackForge's audio callback. A bank that fits in memory is
+  decoded once while it is delivered, its archive is released, and switching
+  instruments afterwards allocates nothing. Banks too large for that still
+  decode the selected instrument on demand.
+- The sample memory limit is measured on decoded audio. It used to count file
+  bytes, so a 16-bit WAV took twice the memory it was allowed and a FLAC about
+  four times, enough to exhaust the component on realistic libraries. A bank's
+  archive plus its decoded samples now stays within 288 MiB.
+- Delivering a user bank releases the 113 MB factory SoundFont, which used to
+  stay resident behind it.
+- Starting a note in an RF, Kontakt or SFZ bank no longer allocates in the
+  audio callback. The voice list is reserved when the instrument is built, and
+  each voice's filters are prepared once per instrument and held inline.
+- Past 128 sounding voices the oldest is faded out over 5 ms instead of being
+  cut, which clicked.
+- Zones whose root key or sample start can never play are dropped when the
+  instrument loads, instead of failing, and allocating an error message, on
+  every note.
+- Volume, FX amount and the nine effect parameters are saved with RackForge
+  presets and sessions; they used to reset on every reload. Presets saved by
+  earlier versions still load, with default parameter values.
+
+### Safety
+
+- WAV and FLAC decoding refuse, before allocating, any sample whose header
+  declares more audio than the caller allows or than the file can hold. A
+  corrupt header used to request gigabytes up front and abort the component.
+
+### Changed
+
+- CONFIG's Builder applies the same decoded-size rule, reading each sample's
+  header, so it no longer produces banks the plugin refuses. The 160 MB
+  per-instrument file limit is gone.
+
 ## 0.6.3 — 2026-08-23
 
 ### Added
