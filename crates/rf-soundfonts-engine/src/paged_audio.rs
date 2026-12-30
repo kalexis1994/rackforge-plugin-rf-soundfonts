@@ -107,8 +107,11 @@ impl PagedWave {
             sample_loop: Some(SampleLoop { start, end }),
         });
         let samples = bytes[32..]
-            .chunks_exact(4)
-            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect();
         Some(Self {
             head: Wave {
