@@ -512,7 +512,7 @@ pub fn resident_region(
     )
 }
 
-fn region_from_sample(
+pub fn region_from_sample(
     opcodes: &OpcodeMap,
     wave_index: usize,
     frame_count: usize,

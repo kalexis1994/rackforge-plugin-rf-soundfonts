@@ -2,6 +2,7 @@ pub mod fastlz;
 pub mod flac;
 pub mod kontakt5;
 pub mod nki;
+pub mod paged_audio;
 pub mod pcm_cache;
 mod resident_samples;
 pub mod sample;
@@ -1013,6 +1014,7 @@ pub struct Voice {
     samples: ResidentSamples,
     /// Supplies frames past the resident head. Absent for resident samples.
     stream: Option<streamer::StreamWindow>,
+    pages: Option<paged_audio::PageCursor>,
     channels: usize,
     frame_count: usize,
     /// Playback cursor in frames, not samples.
@@ -1173,6 +1175,7 @@ impl Voice {
             note,
             samples: Arc::clone(&wave.samples).into(),
             stream: None,
+            pages: None,
             channels: usize::from(wave.channels).max(1),
             frame_count,
             position: 0.0,
@@ -1343,6 +1346,26 @@ impl Voice {
         ]
     }
 
+    /// Start from the attack while the host prepares the first tail pages.
+    pub fn from_paged(
+        sample: &paged_audio::PagedWave,
+        mut params: SampleParams,
+        note: u8,
+        velocity: u8,
+        rate: u32,
+        config: VoiceConfig,
+    ) -> Result<Self, SoundfontError> {
+        let looping = params
+            .sample_loop
+            .take()
+            .filter(|range| range.start < range.end && range.end <= sample.frames);
+        let mut voice = Self::from_wave(&sample.head, params, note, velocity, rate, config)?;
+        voice.frame_count = sample.frames;
+        voice.sample_loop = looping;
+        voice.pages = Some(sample.cursor(looping));
+        Ok(voice)
+    }
+
     /// Builds a voice whose head is resident and whose tail arrives from disk.
     ///
     /// `stream` may be absent when every stream in the pool is busy. The note
@@ -1412,6 +1435,9 @@ impl Voice {
     fn frame_at(&mut self, frame: usize) -> Option<[f32; 2]> {
         if let Some(samples) = self.samples.frame(frame, self.channels) {
             return Some(samples);
+        }
+        if let Some(pages) = &mut self.pages {
+            return pages.frame(frame);
         }
         let channels = self.channels;
         let samples = self.stream.as_mut()?.frame(frame)?;

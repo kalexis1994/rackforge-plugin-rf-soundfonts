@@ -12,7 +12,7 @@ use std::{
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const MIB: u64 = 1 << 20;
-const BANK_BYTES: u64 = 224 * MIB;
+const BANK_BYTES: u64 = 16 * 1024 * MIB;
 
 fn dependencies(source: &mut Collection, key: &str) -> Result<BTreeSet<String>> {
     let mut files = BTreeSet::from([key.to_string()]);
@@ -73,6 +73,12 @@ fn main() -> Result<()> {
         let name = source.entry(key)?.0.replace('\\', "/");
         let stem = name.rsplit('/').next().unwrap().rsplit_once('.').unwrap().0;
         let direct = matches!(extension(key), "sf2" | "rfbank");
+        if extension(key) == "sf2" {
+            ensure!(
+                source.entry(key)?.1 <= 224 * MIB,
+                "{name} exceeds the resident SF2 limit"
+            );
+        }
         let suffix = if direct { extension(key) } else { "rfbank" };
         let target = output.join(format!("{:03} {stem}.{suffix}", index + 1));
         let files = if direct {

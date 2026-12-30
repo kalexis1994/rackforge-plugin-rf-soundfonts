@@ -670,6 +670,15 @@ fn decode_entry(
         entry.expanded_bytes.min(64 * 1_048_576),
     )
     .map_err(SampleError::Failed)?;
+    if raw.starts_with(b"RFPG") {
+        let wave = rf_soundfonts::paged_audio::PagedWave::parse(key, &raw)
+            .ok_or_else(|| SampleError::Failed(format!("invalid streamed sample {key}")))?;
+        let sample = ResidentWave::Paged(wave);
+        if sample.bytes() > allowance {
+            return Err(SampleError::TooLarge);
+        }
+        return Ok(sample);
+    }
     let max_samples = usize::try_from(allowance / size_of::<f32>() as u64).unwrap_or(usize::MAX);
     let decoded = if extension(key).eq_ignore_ascii_case("ncw") {
         rf_soundfonts::kontakt5::sample::decode_pcm16(&raw, key, allowance).map(ResidentWave::Pcm16)
@@ -1246,10 +1255,19 @@ impl Library {
             let Some(&wave_index) = required.get(path) else {
                 continue;
             };
-            let ResidentWave::Float(wave) = &waves[wave_index] else {
-                return Err("SFZ requires WAV or FLAC samples".into());
+            let compiled = match &waves[wave_index] {
+                ResidentWave::Float(wave) => resident_region(opcodes, wave_index, wave),
+                ResidentWave::Paged(wave) => rf_soundfonts::sfz::instrument::region_from_sample(
+                    opcodes,
+                    wave_index,
+                    wave.frames,
+                    wave.head
+                        .sample_params
+                        .and_then(|params| params.sample_loop),
+                    true,
+                ),
+                _ => return Err("SFZ requires WAV or FLAC samples".into()),
             };
-            let compiled = resident_region(opcodes, wave_index, wave);
             if compiled.pitch_keycenter > 127 {
                 continue;
             }
@@ -1423,13 +1441,14 @@ fn resident_normalisation(
         let Some(sfz) = region.sfz.as_ref() else {
             continue;
         };
-        let Some(ResidentWave::Float(wave)) = waves.get(region.wave_index) else {
-            continue;
+        let sample_peak = match waves.get(region.wave_index) {
+            Some(ResidentWave::Float(wave)) => wave
+                .samples
+                .iter()
+                .fold(0.0_f32, |value, sample| value.max(sample.abs())),
+            Some(ResidentWave::Paged(wave)) => wave.peak,
+            _ => continue,
         };
-        let sample_peak = wave
-            .samples
-            .iter()
-            .fold(0.0_f32, |value, sample| value.max(sample.abs()));
         if sample_peak > 0.0 {
             peak = peak.max(sample_peak * sfz.resolve(defaults, curves).gain);
         }

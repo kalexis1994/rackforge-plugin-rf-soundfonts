@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- Stream long RF Bank samples from a private disk cache in compatible RackForge hosts.
+- Retain the resident path for SF2, small banks and browser playback.
+
 ## 0.8.0
 
 - Index ZIP collections in compatible hosts and add multiple Desktop libraries.

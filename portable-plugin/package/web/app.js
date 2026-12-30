@@ -8,7 +8,8 @@
 
   const requestTimeout = (method) => {
     if (method === "plugin.select_resource") return 5 * 60_000;
-    if (method === "plugin.install_resource" || method === "plugin.activate_resource" || method === "plugin.clear_resource"
+    if (method === "plugin.install_resource" || method === "plugin.activate_resource") return 6 * 60_000;
+    if (method === "plugin.clear_resource"
         || method === "plugin.preview_resource") {
       return 2 * 60_000;
     }

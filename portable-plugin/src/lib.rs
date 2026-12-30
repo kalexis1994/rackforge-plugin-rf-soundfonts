@@ -6,6 +6,8 @@ use std::sync::Arc;
 mod nki_bank;
 mod nki_effects;
 mod resident_wave;
+#[cfg(target_arch = "wasm32")]
+mod sample_decoder;
 
 const RESOURCE_ID: &str = "factory-soundfont";
 /// Persistent user bank; delivered after the factory one, so it wins.

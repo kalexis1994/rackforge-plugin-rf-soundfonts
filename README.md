@@ -65,10 +65,27 @@ select several ordinary files at once, including on RackForge 0.1.45.
 The ZIP index recognizes SF2, RF Bank, NKI, SFZ and RF instrument maps.
 Keep loose maps with their samples. For Kontakt patch exports, use
 `Name.nki` with its `Name Samples/` folder. The host accepts 65,536 entries
-and 1,024 instruments. The collection has no 128 MiB cap. The active resource
-can be up to 224 MiB, subject to a 384 MiB combined resident budget and the
-512 MiB WebAssembly instance limit. Host upload and Builder preview limits
-apply independently.
+and 1,024 instruments. The ZIP stays on disk. Host upload and Builder
+preview limits apply independently.
+
+### Disk streaming on Wasmtime hosts
+
+With a streaming-capable RackForge host, an RF Bank over 96 MiB on disk
+or expanded uses a temporary PCM cache. Each attack (up to 8,192 interleaved
+samples) stays in the instrument. A background reader fills a 16 MiB page
+cache for sustained notes and loops. No filesystem imports are exposed to
+WebAssembly. Keep free disk space for decoded tails while the instance runs.
+Initial preparation decodes each sample once per load. The anonymous cache
+closes with the instance.
+
+The host bounds source archives and temporary PCM to 16 GiB each, the
+compact index and attacks to 160 MiB, and each source sample to 64 MiB.
+Use PCM WAV, FLAC or supported NCW samples. Large, trimmed starts or an
+overloaded disk may cause dropouts. The resident path continues to apply to
+SF2, browser-only hosts, older RackForge builds and in-memory previews.
+That path accepts at most 224 MiB of bank data, subject to the 512 MiB
+component memory limit. The offline importer creates files for the streaming
+host and does not allocate the whole collection.
 
 For unencrypted Kontakt 5 maps or multis referencing several sample folders,
 run the offline importer on a folder or ZIP, then select the resulting banks
@@ -126,7 +143,7 @@ instrument map, sample and artwork file, and writes a small `bank.json`. When
 the whole bank fits in memory the plugin decodes it once on delivery and
 releases the archive, so switching instruments while playing costs nothing;
 larger banks keep the archive and decode only the selected instrument. Either
-way, the archive plus its decoded samples must fit in 384 MiB, measured on the
+way, the compact archive plus its resident samples must fit in 384 MiB, measured on the
 decoded audio, which is about twice a 16-bit WAV's size and four times a
 FLAC's.
 
@@ -195,7 +212,7 @@ tooling without deploy keys or repository secrets.
 
 ## Compatibility
 
-RF-Soundfonts `0.8.0` requires RackForge Plugin API `1.9` or newer, the
+RF-Soundfonts `0.9.0` requires RackForge Plugin API `1.9` or newer, the
 portable `wasm-v1` runtime (it ships a 1.2 component), and the `little@1`
 controller surface. RackForge SDK sources and package tooling remain pinned to
 tested Git revisions for reproducible builds; `Cargo.toml` explains why the pin
