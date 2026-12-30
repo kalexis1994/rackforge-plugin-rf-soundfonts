@@ -195,15 +195,15 @@ impl Zone {
 }
 
 impl ZoneLoop {
-    /// Reads however many loops the array holds.
-    ///
-    /// The count is not stated: the array is as long as it is, and each loop
-    /// occupies a fixed span, so reading stops when the bytes do.
+    /// A bit mask names the occupied slots. Each slot has a version word
+    /// followed by a 25-byte loop record.
     fn read_all(data: &[u8]) -> Result<Vec<Self>, SoundfontError> {
-        const LOOP_BYTES: usize = 25;
         let mut reader = Reader::new(data);
+        let slots = reader.u8()?;
         let mut loops = Vec::new();
-        while reader.remaining() >= LOOP_BYTES {
+        for _ in 0..slots.count_ones() {
+            let _flags = reader.u8()?;
+            let _version = reader.u16()?;
             let entry = Self {
                 mode: reader.i32()?,
                 start: reader.u32()?,
@@ -216,9 +216,6 @@ impl ZoneLoop {
                     reader.u32()?
                 },
             };
-            if reader.remaining() > 0 {
-                reader.take(1)?;
-            }
             loops.push(entry);
         }
         Ok(loops)
@@ -383,4 +380,28 @@ fn read_path(reader: &mut Reader<'_>) -> Result<String, SoundfontError> {
         }
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::ZoneLoop;
+
+    #[test]
+    fn loop_mask_and_record_header_are_not_audio_offsets() {
+        let mut bytes = vec![1, 0, 96, 0];
+        for value in [1_u32, 1347, 728, 0] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.push(0);
+        bytes.extend(1.0_f32.to_le_bytes());
+        bytes.extend(40_u32.to_le_bytes());
+        let entries = ZoneLoop::read_all(&bytes).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0].start, entries[0].length, entries[0].crossfade),
+            (1347, 728, 40)
+        );
+        assert!(ZoneLoop::read_all(&[0]).unwrap().is_empty());
+        assert!(ZoneLoop::read_all(&bytes[..24]).is_err());
+    }
 }

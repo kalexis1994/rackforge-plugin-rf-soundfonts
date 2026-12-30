@@ -16,7 +16,7 @@ use rf_soundfonts::nki::document::{
 use rf_soundfonts::sfz::instrument::{CcState, SampledRegion, control_defaults, resident_region};
 use rf_soundfonts::sfz::parse::{Curve, SfzDocument};
 use rf_soundfonts::{
-    EnvelopeSpec, LfoSpec, PitchEnvelopeSpec, SampleLoop, SampleParams, Voice, VoiceConfig, Wave,
+    EnvelopeSpec, LfoSpec, PitchEnvelopeSpec, SampleLoop, SampleParams, Voice, VoiceConfig,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,7 @@ use std::sync::Arc;
 use zip::ZipArchive;
 
 use crate::nki_effects::{EffectControls, EffectRack, StereoBiquad};
+use crate::resident_wave::ResidentWave;
 
 const MAX_ARCHIVE_ENTRIES: usize = 8_192;
 const MAX_MAP_BYTES: u64 = 2 * 1_048_576;
@@ -33,12 +34,12 @@ const MAX_EXPANDED_SFZ_BYTES: usize = 16 * 1_048_576;
 const MAX_SFZ_REGIONS: usize = 8_192;
 const MAX_ARTWORK_BYTES: u64 = 4 * 1_048_576;
 /// Ceiling for what one RF bank keeps resident: the archive while it is still
-/// held plus every decoded sample. It is measured on the decoded audio, 32-bit
-/// float, so a 16-bit WAV doubles and FLAC grows about fourfold; never on the
-/// file. The rest of the component's 384 MiB holds code, effect buffers and
+/// held plus every decoded sample, measured in the resident format (16-bit
+/// PCM for NCW and 32-bit floats for WAV and FLAC).
+/// The rest of the component's 512 MiB holds code, effect buffers and
 /// the transient copy of the entry being decoded. CONFIG's Builder mirrors
 /// this figure; change both together.
-const MAX_RESIDENT_SAMPLE_BYTES: u64 = 288 * 1_048_576;
+const MAX_RESIDENT_SAMPLE_BYTES: u64 = 384 * 1_048_576;
 /// Effect memory reserved per prepared instrument: four seconds of stereo
 /// float, covering its two-second delay and the reverb's pre-delay and tank.
 const PREPARED_EFFECT_SECONDS: u64 = 4;
@@ -305,8 +306,16 @@ enum MapKind {
     Sfz,
 }
 
+struct SharedBankBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBankBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
 pub struct Library {
-    bytes: Arc<[u8]>,
+    bytes: Arc<Vec<u8>>,
     id: String,
     name: String,
     instruments: Vec<InstrumentEntry>,
@@ -317,7 +326,7 @@ pub struct Library {
     /// Samples decoded ahead, keyed by archive entry so a sample shared
     /// between instruments is held once. Filled only when the whole bank fits;
     /// the archive is released at the same moment.
-    decoded: BTreeMap<usize, Wave>,
+    decoded: BTreeMap<usize, ResidentWave>,
     /// Normally [`MAX_RESIDENT_SAMPLE_BYTES`]; tests lower it.
     resident_limit: u64,
 }
@@ -379,7 +388,7 @@ struct ActiveVoice {
 }
 
 struct LoadedInstrument {
-    waves: Vec<Wave>,
+    waves: Vec<ResidentWave>,
     regions: Vec<Region>,
     voices: Vec<ActiveVoice>,
     held: [[bool; 128]; 16],
@@ -475,12 +484,19 @@ fn read_entry<R: Read + Seek>(
     if file.size() > limit {
         return Err(format!("bank entry {:?} is too large", file.name()));
     }
+    let size = usize::try_from(file.size()).map_err(|_| "entry size overflow")?;
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(file.size() as usize)
+        .try_reserve_exact(size)
         .map_err(|_| format!("bank entry {:?} does not fit in memory", file.name()))?;
-    file.read_to_end(&mut bytes)
+    bytes.resize(size, 0);
+    file.read_exact(&mut bytes)
         .map_err(|error| format!("cannot expand bank entry {:?}: {error}", file.name()))?;
+    // Trigger CRC verification without permitting unbounded output from an
+    // entry whose declared size is smaller than its deflate stream.
+    if !matches!(file.read(&mut [0]), Ok(0)) {
+        return Err(format!("invalid size or checksum for {:?}", file.name()));
+    }
     Ok(bytes)
 }
 
@@ -611,8 +627,8 @@ fn artwork_data_url(bytes: &[u8], name: &str) -> Result<String, String> {
     ))
 }
 
-fn decoded_size(wave: &Wave) -> u64 {
-    (wave.samples.len() * size_of::<f32>()) as u64
+fn decoded_size(wave: &ResidentWave) -> u64 {
+    wave.bytes()
 }
 
 /// Effect memory one prepared instrument may need at `sample_rate`.
@@ -629,32 +645,40 @@ fn prepared_effect_bytes(sample_rate: u32) -> u64 {
 /// length before allocating for it, so an entry that does not fit is refused
 /// without first being expanded into memory.
 fn decode_entry(
-    bytes: &Arc<[u8]>,
-    archive: &mut Option<ZipArchive<Cursor<Arc<[u8]>>>>,
+    bytes: &Arc<Vec<u8>>,
+    archive: &mut Option<ZipArchive<Cursor<SharedBankBytes>>>,
     key: &str,
     entry: SampleEntry,
     allowance: u64,
-) -> Result<Wave, SampleError> {
+) -> Result<ResidentWave, SampleError> {
     if archive.is_none() {
         if bytes.is_empty() {
             return Err(SampleError::Failed(format!(
                 "sample {key:?} is not resident"
             )));
         }
-        let opened = ZipArchive::new(Cursor::new(Arc::clone(bytes)))
+        let opened = ZipArchive::new(Cursor::new(SharedBankBytes(Arc::clone(bytes))))
             .map_err(|error| SampleError::Failed(format!("cannot reopen RF bank: {error}")))?;
         *archive = Some(opened);
     }
     let Some(archive) = archive.as_mut() else {
         return Err(SampleError::Failed("cannot reopen RF bank".into()));
     };
-    let raw = read_entry(archive, entry.archive_index, entry.expanded_bytes)
-        .map_err(SampleError::Failed)?;
+    let raw = read_entry(
+        archive,
+        entry.archive_index,
+        entry.expanded_bytes.min(64 * 1_048_576),
+    )
+    .map_err(SampleError::Failed)?;
     let max_samples = usize::try_from(allowance / size_of::<f32>() as u64).unwrap_or(usize::MAX);
-    let decoded = if extension(key).eq_ignore_ascii_case("flac") {
+    let decoded = if extension(key).eq_ignore_ascii_case("ncw") {
+        rf_soundfonts::kontakt5::sample::decode_pcm16(&raw, key, allowance).map(ResidentWave::Pcm16)
+    } else if extension(key).eq_ignore_ascii_case("flac") {
         rf_soundfonts::flac::decode_limited(&raw, key.to_string(), max_samples)
+            .map(ResidentWave::Float)
     } else {
         rf_soundfonts::wav::decode_limited(&raw, key.to_string(), max_samples)
+            .map(ResidentWave::Float)
     };
     decoded.map_err(|error| match error {
         rf_soundfonts::SoundfontError::TooLarge { .. } => SampleError::TooLarge,
@@ -664,8 +688,8 @@ fn decode_entry(
 
 impl Library {
     pub fn parse(bytes: Vec<u8>) -> Result<Self, String> {
-        let bytes: Arc<[u8]> = bytes.into();
-        let mut archive = ZipArchive::new(Cursor::new(bytes.as_ref()))
+        let bytes: Arc<Vec<u8>> = bytes.into();
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
             .map_err(|error| format!("invalid RF bank archive: {error}"))?;
         if archive.is_empty() || archive.len() > MAX_ARCHIVE_ENTRIES {
             return Err("RF bank has an invalid number of entries".into());
@@ -692,7 +716,7 @@ impl Library {
             let folded_extension = extension(&name).to_ascii_lowercase();
             if basename(&name).eq_ignore_ascii_case("bank.json") {
                 manifest_index.get_or_insert(index);
-            } else if folded_extension == "nki" {
+            } else if matches!(folded_extension.as_str(), "nki" | "nkm") {
                 map_entries.push((name, index, MapKind::Nki));
             } else if folded_extension == "rfinstrument" {
                 map_entries.push((name, index, MapKind::Rf));
@@ -717,7 +741,7 @@ impl Library {
                         expanded_bytes: file.size(),
                     },
                 );
-            } else if matches!(folded_extension.as_str(), "wav" | "wave" | "flac") {
+            } else if matches!(folded_extension.as_str(), "wav" | "wave" | "flac" | "ncw") {
                 let key = basename(&name).to_ascii_lowercase();
                 let candidate = SampleEntry {
                     archive_index: index,
@@ -809,6 +833,30 @@ impl Library {
                 .rsplit_once('.')
                 .map_or(basename(&path), |(stem, _)| stem);
             let (source_id, name, map, id_prefix) = match kind {
+                MapKind::Nki if map_bytes.get(12..16) == Some(b"hsin") => {
+                    let mut document =
+                        rf_soundfonts::kontakt5::instrument::read(&map_bytes, fallback)
+                            .map_err(|error| error.to_string())?;
+                    for zone in &mut document.zones {
+                        let resolved =
+                            resolve_archive_reference(archive_parent(&path), "", &zone.sample)
+                                .ok_or_else(|| {
+                                    format!("unsafe Kontakt reference {:?}", zone.sample)
+                                })?
+                                .to_ascii_lowercase();
+                        let entry = indexed_sample_paths
+                            .get(&resolved)
+                            .ok_or_else(|| format!("missing Kontakt sample: {resolved}"))?;
+                        indexed_samples.insert(resolved.clone(), (*entry, 0));
+                        zone.sample = resolved;
+                    }
+                    (
+                        slug(fallback),
+                        fallback.to_string(),
+                        InstrumentMap::Mapped(document),
+                        "nki",
+                    )
+                }
                 MapKind::Nki => {
                     let text = rf_soundfonts::nki::document::inflate(&map_bytes)
                         .map_err(|error| format!("{}: {error}", basename(&path)))?;
@@ -958,7 +1006,7 @@ impl Library {
         &self,
         instrument_name: &str,
         samples: impl Iterator<Item = (&'a str, SampleEntry)>,
-    ) -> Result<Vec<Wave>, String> {
+    ) -> Result<Vec<ResidentWave>, String> {
         let mut archive = None;
         let mut allowance = self.decode_allowance();
         let mut waves = Vec::new();
@@ -1033,7 +1081,7 @@ impl Library {
             }
         }
         self.decoded = decoded;
-        self.bytes = Arc::from(Vec::new());
+        self.bytes = Arc::new(Vec::new());
         true
     }
 
@@ -1198,7 +1246,10 @@ impl Library {
             let Some(&wave_index) = required.get(path) else {
                 continue;
             };
-            let compiled = resident_region(opcodes, wave_index, &waves[wave_index]);
+            let ResidentWave::Float(wave) = &waves[wave_index] else {
+                return Err("SFZ requires WAV or FLAC samples".into());
+            };
+            let compiled = resident_region(opcodes, wave_index, wave);
             if compiled.pitch_keycenter > 127 {
                 continue;
             }
@@ -1362,7 +1413,7 @@ fn controller_matrix(defaults: &CcState) -> [[f32; 128]; 16] {
 }
 
 fn resident_normalisation(
-    waves: &[Wave],
+    waves: &[ResidentWave],
     regions: &[Region],
     defaults: &CcState,
     curves: &BTreeMap<u32, Curve>,
@@ -1372,7 +1423,7 @@ fn resident_normalisation(
         let Some(sfz) = region.sfz.as_ref() else {
             continue;
         };
-        let Some(wave) = waves.get(region.wave_index) else {
+        let Some(ResidentWave::Float(wave)) = waves.get(region.wave_index) else {
             continue;
         };
         let sample_peak = wave
@@ -1455,7 +1506,7 @@ impl LoadedInstrument {
             } else {
                 let sample_loop = zone
                     .sample_loop
-                    .or(wave.sample_params.and_then(|params| params.sample_loop))
+                    .or(wave.sample_params().and_then(|params| params.sample_loop))
                     .filter(|looping| valid_loop(*looping, wave.frame_count()));
                 (
                     SampleParams {
@@ -1486,8 +1537,7 @@ impl LoadedInstrument {
                     }
                 }
             }
-            let Ok(mut voice) = Voice::from_wave(wave, params, note, velocity, sample_rate, config)
-            else {
+            let Ok(mut voice) = wave.start(params, note, velocity, sample_rate, config) else {
                 continue;
             };
             if zone.sample_start > 0 && voice.start_at_frame(zone.sample_start).is_err() {

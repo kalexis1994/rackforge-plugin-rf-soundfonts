@@ -13,4 +13,6 @@
 
 pub mod chunk;
 pub mod container;
+pub mod instrument;
 pub mod program;
+pub mod sample;

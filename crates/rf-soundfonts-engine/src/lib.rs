@@ -3,7 +3,9 @@ pub mod flac;
 pub mod kontakt5;
 pub mod nki;
 pub mod pcm_cache;
+mod resident_samples;
 pub mod sample;
+use resident_samples::ResidentSamples;
 pub mod sample_store;
 pub mod sfz;
 pub mod smpl;
@@ -537,7 +539,7 @@ fn pan_gains(pan: f32) -> [f32; 2] {
 /// different things for mono and stereo material and would silently halve a
 /// stereo loop.
 #[derive(Clone, Debug)]
-pub struct Wave {
+pub struct Wave<T = f32> {
     pub name: String,
     pub sample_rate: u32,
     pub channels: u8,
@@ -548,11 +550,11 @@ pub struct Wave {
     /// 32-bit float would double both the cache and the traffic a streaming
     /// voice generates for no gain at all.
     pub source_bits: u16,
-    pub samples: Arc<[f32]>,
+    pub samples: Arc<[T]>,
     pub sample_params: Option<SampleParams>,
 }
 
-impl Wave {
+impl<T> Wave<T> {
     /// Frames available, independent of channel count.
     pub fn frame_count(&self) -> usize {
         self.samples.len() / usize::from(self.channels).max(1)
@@ -1008,7 +1010,7 @@ pub struct Voice {
     pub note: u8,
     /// Audio held in memory: the whole sample, or only its head when the rest
     /// is streamed.
-    samples: Arc<[f32]>,
+    samples: ResidentSamples,
     /// Supplies frames past the resident head. Absent for resident samples.
     stream: Option<streamer::StreamWindow>,
     channels: usize,
@@ -1117,6 +1119,31 @@ impl Voice {
         output_rate: u32,
         config: VoiceConfig,
     ) -> Result<Self, SoundfontError> {
+        Self::start_resident(wave, params, note, velocity, output_rate, config)
+    }
+
+    pub fn from_pcm16(
+        wave: &Wave<i16>,
+        params: SampleParams,
+        note: u8,
+        velocity: u8,
+        output_rate: u32,
+        config: VoiceConfig,
+    ) -> Result<Self, SoundfontError> {
+        Self::start_resident(wave, params, note, velocity, output_rate, config)
+    }
+
+    fn start_resident<T>(
+        wave: &Wave<T>,
+        params: SampleParams,
+        note: u8,
+        velocity: u8,
+        output_rate: u32,
+        config: VoiceConfig,
+    ) -> Result<Self, SoundfontError>
+    where
+        ResidentSamples: From<Arc<[T]>>,
+    {
         if params.unity_note > 127 {
             return Err(SoundfontError::Invalid(format!(
                 "unity note {} is outside MIDI range",
@@ -1144,7 +1171,7 @@ impl Voice {
         let velocity_gain = 1.0 - tracking + tracking * (f32::from(velocity) / 127.0).powf(0.7);
         Ok(Self {
             note,
-            samples: Arc::clone(&wave.samples),
+            samples: Arc::clone(&wave.samples).into(),
             stream: None,
             channels: usize::from(wave.channels).max(1),
             frame_count,
@@ -1383,16 +1410,8 @@ impl Voice {
     /// caller emits silence for it rather than repeating the previous frame,
     /// which would leave a DC step that clicks once the stream catches up.
     fn frame_at(&mut self, frame: usize) -> Option<[f32; 2]> {
-        let resident_frames = self.samples.len() / self.channels;
-        if frame < resident_frames {
-            let base = frame * self.channels;
-            let left = self.samples[base];
-            let right = if self.channels < 2 {
-                left
-            } else {
-                self.samples[base + 1]
-            };
-            return Some([left, right]);
+        if let Some(samples) = self.samples.frame(frame, self.channels) {
+            return Some(samples);
         }
         let channels = self.channels;
         let samples = self.stream.as_mut()?.frame(frame)?;

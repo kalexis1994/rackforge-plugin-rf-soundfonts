@@ -211,6 +211,11 @@ fn read_subtree(reader: &mut Reader<'_>, depth: usize) -> Result<Payload, Soundf
     }
 
     let expected = reader.u32()? as usize;
+    if expected > 16 * 1024 * 1024 {
+        return Err(SoundfontError::Invalid(
+            "Kontakt subtree exceeds 16 MiB".into(),
+        ));
+    }
     let packed = reader.u32()? as usize;
     let body = reader.take(packed)?;
     // A Player library encrypts its subtree, and what reaches here is then not

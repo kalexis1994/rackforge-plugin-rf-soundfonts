@@ -54,6 +54,38 @@ instruments:
 Freely licensed SoundFonts are available from
 [FreePats](https://freepats.zenvoid.org/) and other community collections.
 
+### ZIP collections and multi-file import
+
+In CONFIG, choose **Add library** and select a ZIP. On a RackForge Desktop
+or server build with ZIP bank support, the library list shows each bank by
+its relative path. Select a row to play it. Keep the original ZIP in place
+to switch banks. The host stages one member at a time. Desktop can also
+select several ordinary files at once, including on RackForge 0.1.45.
+
+The ZIP index recognizes SF2, RF Bank, NKI, SFZ and RF instrument maps.
+Keep loose maps with their samples. For Kontakt patch exports, use
+`Name.nki` with its `Name Samples/` folder. The host accepts 65,536 entries
+and 1,024 instruments. The collection has no 128 MiB cap. The active resource
+can be up to 224 MiB, subject to a 384 MiB combined resident budget and the
+512 MiB WebAssembly instance limit. Host upload and Builder preview limits
+apply independently.
+
+For unencrypted Kontakt 5 maps or multis referencing several sample folders,
+run the offline importer on a folder or ZIP, then select the resulting banks
+together in CONFIG. Extract RAR archives first.
+
+```text
+import_sound_banks "path/to/collection.zip" "path/to/output"
+```
+
+Build the helper with `cargo build --release --bin import_sound_banks`.
+It writes standalone banks containing only referenced samples for supported
+Kontakt 5 maps. Existing outputs are skipped. The 16-bit NCW decoder retains
+mono or stereo PCM at its original precision. Multis layer the programs on
+one MIDI input. Key and velocity ranges, root keys, tuning, gain, pan, start
+offsets and the first active forward loop are mapped. Kontakt scripting,
+slot routing, advanced loops and insert effects are not reproduced.
+
 ### Imported RF instruments
 
 Imported instruments may use ordinary WAV, WAVE, or FLAC samples. Referenced
@@ -94,7 +126,7 @@ instrument map, sample and artwork file, and writes a small `bank.json`. When
 the whole bank fits in memory the plugin decodes it once on delivery and
 releases the archive, so switching instruments while playing costs nothing;
 larger banks keep the archive and decode only the selected instrument. Either
-way, the archive plus its decoded samples must fit in 288 MiB, measured on the
+way, the archive plus its decoded samples must fit in 384 MiB, measured on the
 decoded audio, which is about twice a 16-bit WAV's size and four times a
 FLAC's.
 
@@ -163,7 +195,7 @@ tooling without deploy keys or repository secrets.
 
 ## Compatibility
 
-RF-Soundfonts `0.7.1` requires RackForge Plugin API `1.9` or newer, the
+RF-Soundfonts `0.8.0` requires RackForge Plugin API `1.9` or newer, the
 portable `wasm-v1` runtime (it ships a 1.2 component), and the `little@1`
 controller surface. RackForge SDK sources and package tooling remain pinned to
 tested Git revisions for reproducible builds; `Cargo.toml` explains why the pin

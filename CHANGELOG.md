@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Index ZIP collections in compatible hosts and add multiple Desktop libraries.
+- Load Kontakt 5 maps and 16-bit NCW samples using resident PCM.
+- Prepare individual RF banks from a folder or ZIP with import_sound_banks.
+- Keep the active resource and its decoded samples within an explicit memory budget.
+
 All user-visible changes to the RF-Soundfonts plugin. Versions follow the
 plugin manifest; a `vX.Y.Z` tag publishes the matching GitHub release.
 

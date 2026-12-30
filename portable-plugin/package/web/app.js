@@ -8,7 +8,7 @@
 
   const requestTimeout = (method) => {
     if (method === "plugin.select_resource") return 5 * 60_000;
-    if (method === "plugin.install_resource" || method === "plugin.clear_resource"
+    if (method === "plugin.install_resource" || method === "plugin.activate_resource" || method === "plugin.clear_resource"
         || method === "plugin.preview_resource") {
       return 2 * 60_000;
     }
@@ -489,14 +489,10 @@
 
   const libraryName = (grant) => {
     const name = cleanText(grant?.display_name, "RF instrument library", 120);
-    return name.replace(/\.(?:nki|sf2|sfz|rfbank)$/i, "");
+    return name.replace(/\.(?:nki|nkm|rfinstrument|sf2|sfz|rfbank)$/i, "");
   };
 
-  const dependencyBundle = (name) => {
-    if (/\.nki$/i.test(name || "")) return "nki_dependencies";
-    if (/\.sfz$/i.test(name || "")) return "sfz_dependencies";
-    return null;
-  };
+  const { libraries: expandLibraries, loadRequest } = window.rfBankCollections;
 
   const persistLibraryCatalogs = () => {
     try {
@@ -564,12 +560,7 @@
     updatePlayBusy();
     setPlayStatus("LOADING LIBRARY");
     try {
-      await hostRequest("plugin.activate_resource", {
-        target_resource_id: "user-soundfont",
-        grant_id: grant.grant_id,
-        entry_id: null,
-        bundle: dependencyBundle(grant.display_name),
-      });
+      await hostRequest("plugin.activate_resource", loadRequest(grant));
       rememberActiveLibrary(grant);
       activation.responded = true;
       if (currentInstance) finishLibraryActivation(currentInstance);
@@ -1019,16 +1010,10 @@
 
   const refreshAddedLibraries = () =>
     hostRequest("plugin.resource_bindings", {})
-      .then((grants) => {
-        const values = Array.isArray(grants) ? grants : [];
-        const byGrant = new Map();
-        for (const grant of values) {
-          if (grant?.resource_id !== "user-soundfont" || grant?.kind !== "file") continue;
-          if (typeof grant.grant_id === "string" && grant.grant_id) {
-            byGrant.set(grant.grant_id, grant);
-          }
-        }
-        addedLibraries = [...byGrant.values()];
+      .then(async (grants) => {
+        const { banks, errors } = await expandLibraries(Array.isArray(grants) ? grants : [], hostRequest);
+        addedLibraries = banks;
+        if (errors.length) setConfigMessage(errors.join(" · "));
         const available = new Set(addedLibraries.map((grant) => grant.grant_id));
         libraryCatalogs = Object.fromEntries(
           Object.entries(libraryCatalogs).filter(([grantId]) => available.has(grantId)),
@@ -1075,12 +1060,7 @@
     setConfigMessage(`Installing ${name}…`);
     if (configStatus) configStatus.textContent = "INSTALLING BANK";
     try {
-      await hostRequest("plugin.install_resource", {
-        target_resource_id: "user-soundfont",
-        grant_id: grant.grant_id,
-        entry_id: null,
-        bundle: dependencyBundle(name),
-      });
+      await hostRequest("plugin.install_resource", loadRequest(grant));
       installedName = name;
       rememberActiveLibrary(grant);
       renderAddedLibraries();
@@ -1098,16 +1078,25 @@
     selectLibrary.disabled = true;
     setConfigMessage("Waiting for RackForge…");
     try {
-      const grant = await hostRequest("plugin.select_resource", {
+      const selection = await hostRequest("plugin.select_resource", {
         resource_id: "user-soundfont",
-        extensions: ["nki", "sf2", "sfz", "rfbank"],
+        extensions: ["zip", "rfbank", "sf2", "nki", "sfz"],
+        multiple: true,
       });
-      if (!grant?.grant_id) throw new Error("RackForge did not return a valid file grant.");
-      if (!addedLibraries.some((candidate) => candidate.grant_id === grant.grant_id)) {
-        addedLibraries.push(grant);
-      }
+      const grants = Array.isArray(selection) ? selection : [selection];
+      if (!grants.length) return;
+      setConfigMessage("Reading collection index…");
+      const { banks, errors } = await expandLibraries(grants, hostRequest);
+      if (!banks.length) throw new Error(errors.join(" · ") || "No readable banks selected.");
+      const byId = new Map(addedLibraries.map((bank) => [bank.grant_id, bank]));
+      for (const bank of banks) byId.set(bank.grant_id, bank);
+      addedLibraries = [...byId.values()];
       renderAddedLibraries();
-      await installBank(grant);
+      if (banks.length === 1 && !errors.length) {
+        await installBank(banks[0]);
+      } else {
+        setConfigMessage([`${banks.length} banks indexed. Choose one to play.`, ...errors].join(" · "));
+      }
     } catch (error) {
       setConfigMessage(error instanceof Error ? error.message : "File selection failed.");
     } finally {
@@ -1182,8 +1171,9 @@
   // Mirrors MAX_RESIDENT_SAMPLE_BYTES in portable-plugin/src/nki_bank.rs: a
   // bank's archive plus one instrument's samples, decoded to 32-bit float,
   // must fit or the plugin refuses the instrument. Change both together.
-  const RESIDENT_LIMIT_BYTES = 288 * 1_048_576;
-  const MAX_BANK_BYTES = 128 * 1_048_576;
+  const RESIDENT_LIMIT_BYTES = 384 * 1_048_576;
+  const MAX_BANK_BYTES = 224 * 1_048_576;
+  const MAX_PREVIEW_BYTES = 128 * 1_048_576;
   const MAX_BANK_ENTRIES = 8_192;
   const MAX_MAP_BYTES = 2 * 1_048_576;
   const MAX_VOLUME_PERCENT = 100 * (10 ** (24 / 20));
@@ -2072,7 +2062,7 @@
 
   const indexZip = async (file) => {
     if (!file || file.size < 22) throw zipError("the selected file is empty or truncated");
-    if (file.size > MAX_BANK_BYTES) throw zipError("the selected file exceeds the 128 MB bank limit");
+    if (file.size > MAX_BANK_BYTES) throw zipError("the selected file exceeds the 224 MiB active bank limit");
     const bytes = new Uint8Array(await file.arrayBuffer());
     const view = new DataView(bytes.buffer);
     const endOffset = findZipEnd(bytes);
@@ -2089,7 +2079,7 @@
       throw zipError("the archive has an invalid number of entries");
     }
     if (entryCount === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
-      throw zipError("ZIP64 banks are not supported within the 128 MB RF Bank limit");
+      throw zipError("ZIP64 banks are not supported within the 224 MiB RF Bank limit");
     }
     const directoryEnd = directoryOffset + directorySize;
     if (directoryOffset > endOffset || directoryEnd > endOffset) {
@@ -2125,7 +2115,7 @@
       if (method !== 0 && method !== 8) throw zipError(`${name} uses unsupported ZIP compression method ${method}`);
       if (compressedSize > MAX_BANK_BYTES || size > MAX_BANK_BYTES) throw zipError(`${name} is too large`);
       totalExpanded += size;
-      if (totalExpanded > MAX_BANK_BYTES) throw zipError("expanded bank content exceeds 128 MB");
+      if (totalExpanded > MAX_BANK_BYTES) throw zipError("expanded bank content exceeds 224 MiB");
       if (!name.endsWith("/")) {
         if (names.has(foldedName)) throw zipError(`duplicate entry path ${name}`);
         names.add(foldedName);
@@ -2619,8 +2609,8 @@
       },
     );
     const totalBytes = entries.reduce((total, entry) => total + entry.data.length, 0);
-    if (entries.length > MAX_BANK_ENTRIES || totalBytes > MAX_BANK_BYTES) {
-      throw new Error("The audition bank exceeds the 128 MB runtime limit.");
+    if (entries.length > MAX_BANK_ENTRIES || totalBytes > MAX_PREVIEW_BYTES) {
+      throw new Error("RackForge limits Builder previews to 128 MiB.");
     }
     const blob = makeZip(entries);
     const overflow = await residentOverflow(blob.size, validation.files.map(([, file]) => file));
@@ -2781,7 +2771,7 @@
     entries.push(...addedEntries.values());
     const totalBytes = entries.reduce((total, entry) => total + entry.data.length, 0);
     if (entries.length > MAX_BANK_ENTRIES || totalBytes > MAX_BANK_BYTES) {
-      throw new Error("The edited RF Bank exceeds the 8,192-entry or 128 MB runtime limit.");
+      throw new Error("The edited RF Bank exceeds the 8,192-entry or 224 MiB runtime limit.");
     }
     const blob = makeZip(entries);
     for (const [name, files] of instrumentFiles) {

@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 mod nki_bank;
 mod nki_effects;
+mod resident_wave;
 
 const RESOURCE_ID: &str = "factory-soundfont";
 /// Persistent user bank; delivered after the factory one, so it wins.
 const USER_RESOURCE_ID: &str = "user-soundfont";
 /// Sound id published by releases up to 0.2.1, kept so saved racks restore.
 const LEGACY_PRESET_ID: &str = "factory.ydp-grand-piano";
-const MAX_BANK_BYTES: usize = 128 * 1024 * 1024;
+const MAX_BANK_BYTES: usize = 224 * 1024 * 1024;
 const MAX_FRAMES: usize = 4096;
 const MAX_TRANSFER_BYTES: usize = 256 * 1024;
 const MASTER_VOLUME_INDEX: u32 = 0;
@@ -995,6 +996,27 @@ mod tests {
                 "direct bundle should contain one NKI: {}",
                 path.display()
             );
+            let mut output = [0.0; 256];
+            let mut peak = 0.0f32;
+            let note = MidiEvent {
+                frame: 0,
+                data: [0x90, 60, 100],
+                length: 3,
+            };
+            for block in 0..96 {
+                let midi = if block == 0 {
+                    std::slice::from_ref(&note)
+                } else {
+                    &[]
+                };
+                plugin.process(&[], &mut output, midi, &[], 128, 0, 2);
+                for value in output {
+                    assert!(value.is_finite());
+                    peak = peak.max(value.abs());
+                }
+            }
+            eprintln!("{} peak={peak}", path.display());
+            assert!(peak > 0.0, "silent instrument {}", path.display());
         }
     }
 

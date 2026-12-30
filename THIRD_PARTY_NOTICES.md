@@ -33,3 +33,7 @@ The full licence text travels with the package as
 Copyright Nobuaki Tanaka and contributors. RustySynth is distributed under the
 MIT License: https://github.com/sinshu/rustysynth
 
+## ncw
+
+RF-Soundfonts uses ncw 0.4.0 for lossless Kontakt sample decoding under the
+MIT license. See licenses/ncw-MIT.txt and https://github.com/monomadic/ncw.
